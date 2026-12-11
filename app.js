@@ -16,9 +16,10 @@ function commit(edit) {
   return true;
 }
 let feedbackTimer;
-function showSaved(message) {
+function showSaved(message, inline = false) {
   const feedback = byId('save-feedback');
   clearTimeout(feedbackTimer);
+  feedback.classList.toggle('inline-announcement', inline);
   feedback.replaceChildren(document.createTextNode(message));
   feedbackTimer = setTimeout(() => feedback.replaceChildren(), 3500);
 }
@@ -116,7 +117,8 @@ function recent(a) {
   const set = a.log.at(-1);
   if (!set || !a.undoable) return '';
   const ex = a.day.exercises.find(e=>e.id===set.id);
-  return '<div class="receipt"><small>Записано: '+escape(ex.name)+' ('+escape(format(set,ex))+')</small>'+button('Отменить','undo')+'</div>';
+  return '<div class="receipt"><div><strong>✓ Подход '+logged(a,ex)+' из '+ex.count+' записан</strong><small>'+
+    escape(ex.name)+' · '+escape(format(set,ex))+'</small></div>'+button('Отменить','undo')+'</div>';
 }
 function showDialog(title, html) {
   const dialog = document.createElement('dialog');
@@ -191,17 +193,17 @@ function active() {
   const picker=sessionPlan?dayPicker(sessionPlan.plan.days,a.day.id,true):'';
   const progress=picker+'<div class="session-meta"><b>'+escape(a.day.name)+'</b><small>'+a.log.length+' / '+total+' подх.</small></div>'+
     '<progress aria-label="Записанные подходы" value="'+a.log.length+'" max="'+total+'"></progress>';
-  if(!e)return '<div class="screen">'+progress+exerciseList(a)+recent(a)+'<h1>Готово</h1></div><div class="dock">'+button('Сохранить тренировку','finish','primary')+'</div>';
+  if(!e)return '<div class="screen">'+progress+exerciseList(a)+'<h1>Готово</h1></div><div class="dock">'+recent(a)+button('Сохранить тренировку','finish','primary')+'</div>';
   const old=previous(e,a.set), last=a.log.filter(s=>s.id===e.id).at(-1);
   const reps=a.draft?.reps??last?.reps??old?.reps??Number(e.sets.match(/×\s*(\d+)/)?.[1]??1);
   const weight=a.draft?.weight??old?.weight??last?.weight??e.startWeight??'';
-  return '<div class="screen">'+progress+exerciseList(a)+recent(a)+'<p class="hint">'+escape(e.sets)+'</p>'+
+  return '<div class="screen">'+progress+exerciseList(a)+'<p class="hint">'+escape(e.sets)+'</p>'+
     (e.note?'<p class="hint">'+escape(e.note)+'</p>':'')+
     '<details class="session-actions"><summary>Действия тренировки</summary><div class="actions">'+button('Заменить сегодня','replace')+button('Пропустить упражнение','skip')+button('Завершить','early')+'</div></details></div>'+
-    '<form id="entry" class="dock"><div class="session-meta"><strong>'+escape(e.name)+'</strong><small>'+ (a.set+1)+'/'+e.count+'</small></div>'+
+    '<form id="entry" class="dock"><div class="session-meta"><strong>'+escape(e.name)+'</strong><small class="set-position">Подход '+(a.set+1)+' из '+e.count+'</small></div>'+
     (old?'<button type="button" data-action="previous" class="previous">В прошлый раз: '+escape(format(old,e))+'</button>':'')+
     '<div class="fields">'+(e.weightLabel?counter('weight',e.weightLabel+', кг',weight,0,0.5):'')+counter('reps',unit(e),reps,1,1)+'</div>'+
-    button('Записать подход','save-set','primary')+'</form>';
+    '<div class="dock-actions">'+recent(a)+button('Записать подход','save-set','primary')+'</div></form>';
 }
 function history() {
   const sessions = [...state.history].reverse();
@@ -225,6 +227,7 @@ function render(){
   view.innerHTML=page==='plans'?'<div class="screen">'+plansView()+'</div>':page==='journal'?'<div class="screen">'+history()+'</div>':state.active?active():overview();
   const screen=view.querySelector('.screen');
   if(view.dataset.page===page)screen.scrollTop=scroll;
+  else if(view.dataset.page)screen.classList.add('screen-enter');
   view.dataset.page=page;
   if(action)view.querySelector('[data-action="'+CSS.escape(action)+'"]')?.focus({preventScroll:true});
 }
@@ -265,7 +268,11 @@ function recordSet() {
     if(Number.isInteger(partner) && partner>=0) selectExercise(a,partner);
     else if(a.set>=e.count) advance(a);
   });
-  if(saved)showSaved('Подход записан: '+format(set,exercise));
+  if(saved){
+    view.querySelector('.receipt').classList.add('receipt-enter');
+    view.querySelector('.set-position')?.classList.add('counter-enter');
+    showSaved('Подход '+logged(state.active,exercise)+' из '+exercise.count+' записан: '+format(set,exercise), true);
+  }
 }
 view.addEventListener('click',event=>{
   const adjust = event.target.closest('[data-adjust]');
