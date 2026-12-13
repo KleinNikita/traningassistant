@@ -76,7 +76,7 @@ function openPlanEditor(existing) {
     const row=dayFields(null,days.children.length+1);
     days.append(row);row.open=true;row.querySelector('[name=dayName]').focus();
   };
-  form.onsubmit=event=>{
+  form.onsubmit=async event=>{
     event.preventDefault();
     for(const input of form.querySelectorAll('input[required]'))input.value=input.value.trim();
     if(!form.reportValidity())return;
@@ -91,9 +91,9 @@ function openPlanEditor(existing) {
       })
     }))};
     const item={id:existing?.id??crypto.randomUUID(),name:form.elements.title.value,plan};
-    const next=structuredClone(state);
-    next.customPlans=(next.customPlans||[]).filter(p=>p.id!==item.id).concat(item);
-    next.selectedId=item.id;
-    if(save(next)){dialog.close();render();}
+    if(await commit(next=>{
+      next.customPlans=(next.customPlans||[]).filter(p=>p.id!==item.id).concat(item);
+      next.selectedId=item.id;
+    }))dialog.close();
   };
 }

@@ -3,17 +3,50 @@ const byId = id => document.getElementById(id);
 const key = 'vshape.training.1';
 const view = byId('view');
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let state, page = 'train';
-function save(next) {
-  try { localStorage.setItem(key, JSON.stringify(next)); state = next; return true; }
-  catch { byId('notice').textContent = 'Не удалось сохранить запись. Проверь свободное место в браузере.'; return false; }
+let state, stored, page = 'train';
+const staleMessage = 'Не сохранено: данные изменились в другом окне. Обнови это окно, прежде чем продолжать.';
+function saveError(message) {
+  byId('notice').textContent = message;
+  const dialog = document.querySelector('dialog[open]');
+  if (!dialog) return;
+  let status = dialog.querySelector('[data-save-error]');
+  if (!status) {
+    status = document.createElement('p');
+    status.setAttribute('data-save-error', '');
+    status.setAttribute('role', 'alert');
+    dialog.append(status);
+  }
+  status.textContent = message;
 }
-function commit(edit) {
-  const next = structuredClone(state);
-  edit(next);
-  if (!save(next)) return false;
-  render();
-  return true;
+async function writeState(build, redraw = true) {
+  const write = () => {
+    // All tabs must check the same snapshot inside the write lock, not before waiting for it.
+    if (localStorage.getItem(key) !== stored) {
+      saveError(staleMessage);
+      return false;
+    }
+    const next = build();
+    if (!next) return false;
+    const raw = JSON.stringify(next);
+    localStorage.setItem(key, raw);
+    stored = raw;
+    state = next;
+    byId('notice').textContent = '';
+    if (redraw) render();
+    return true;
+  };
+  try {
+    return navigator.locks ? await navigator.locks.request(key, write) : write();
+  } catch {
+    saveError('Не удалось сохранить запись. Проверь доступ к хранилищу браузера.');
+    return false;
+  }
+}
+function commit(edit, redraw = true) {
+  return writeState(() => {
+    const next = structuredClone(state);
+    return edit(next) === false ? null : next;
+  }, redraw);
 }
 let feedbackTimer;
 function showSaved(message, inline = false) {
@@ -139,9 +172,9 @@ function editSets(index, historyIndex = -1) {
       (ex.weightLabel?'<label>Вес, кг<input name="kg" type="number" min="0" step="any" value="'+(set.weight??'')+'"></label>':'')+'</div>';
   }).join('');
   const dialog=showDialog(ex.name,'<form>'+rows+'<button class="primary">Сохранить исправления</button></form>');
-  dialog.querySelector('form').onsubmit=event=>{
+  dialog.querySelector('form').onsubmit=async event=>{
     event.preventDefault();
-    commit(next=>{
+    if(await commit(next=>{
       const target=historyIndex<0?next.active:next.history[historyIndex];
       for(const row of dialog.querySelectorAll('[data-index]')){
         const set=target.log[Number(row.dataset.index)];
@@ -149,15 +182,14 @@ function editSets(index, historyIndex = -1) {
         const kg=row.querySelector('[name=kg]')?.valueAsNumber;
         set.weight=Number.isFinite(kg)?kg:null;
       }
-    });
-    dialog.close();
+    }))dialog.close();
   };
 }
 function replaceToday() {
   const a=state.active, original=a.day.exercises[a.index];
   const dialog=showDialog('Заменить сегодня','<form><label>Новое упражнение<input name="name" required maxlength="80" placeholder="Например, тяга блока" list="choices"></label><datalist id="choices">'+
     selectedPlan(state).plan.days.flatMap(day=>day.exercises).map(e=>'<option value="'+escape(e.name)+'">').join('')+'</datalist><p>Оставшиеся подходы: '+(original.count-a.set)+'. Уже записанные сохранятся.</p><button class="primary">Заменить</button></form>');
-  dialog.querySelector('form').onsubmit=event=>{
+  dialog.querySelector('form').onsubmit=async event=>{
     event.preventDefault();
     const field=event.target.elements.name;
     const name=field.value.trim();
@@ -170,7 +202,7 @@ function replaceToday() {
     const ex={...original,name,id:known?.id??'custom:'+name.toLowerCase(),count,
       sets:original.sets.replace(/^\d+/,String(count)),note:'Замена сегодня · '+original.name,
       weightLabel:known?.weightLabel??'Рабочий вес'};
-    commit(s=>{
+    if(await commit(s=>{
       const session=s.active;
       session.skipped=skipped(session);
       let index=session.index;
@@ -182,8 +214,7 @@ function replaceToday() {
       }else session.day.exercises[index]=ex;
       session.undoable=false;
       selectExercise(session,index);
-    });
-    dialog.close();
+    }))dialog.close();
   };
 }
 function active() {
@@ -237,11 +268,14 @@ function finish(next){
 }
 view.addEventListener('input',event=>{
   if(!event.target.closest('#entry'))return;
-  const next=structuredClone(state);
-  next.active.draft={reps:byId('reps').value,weight:byId('weight')?.value??''};
-  next.active.drafts ??= {};
-  next.active.drafts[next.active.day.exercises[next.active.index].id] = next.active.draft;
-  save(next);
+  const draft={reps:byId('reps').value,weight:byId('weight')?.value??''};
+  const day=state.active.day.id, exercise=state.active.day.exercises[state.active.index].id, set=state.active.set;
+  void commit(next=>{
+    const active=next.active;
+    if(active?.day.id!==day || active.day.exercises[active.index]?.id!==exercise || active.set!==set)return false;
+    active.draft=draft;
+    (active.drafts??={})[exercise]=draft;
+  }, false);
 });
 view.addEventListener('submit',event=>{
   if(event.target.id==='entry')event.preventDefault();
@@ -251,13 +285,15 @@ view.addEventListener('keydown',event=>{
   event.preventDefault();
   event.target.blur();
 });
-function recordSet() {
+async function recordSet() {
   if(!byId('entry').reportValidity())return;
   const reps=byId('reps').valueAsNumber, weight=byId('weight')?.valueAsNumber;
   const exercise=state.active.day.exercises[state.active.index];
   const set={id:exercise.id,reps,weight:Number.isFinite(weight)?weight:null};
-  const saved=commit(next=>{
+  const day=state.active.day.id, position=state.active.set;
+  const saved=await commit(next=>{
     const a=next.active, e=a.day.exercises[a.index];
+    if(a.day.id!==day || e?.id!==exercise.id || a.set!==position)return false;
     a.skipped ??= skipped(a);
     a.log.push(set);
     a.draft=null;
@@ -269,12 +305,12 @@ function recordSet() {
     else if(a.set>=e.count) advance(a);
   });
   if(saved){
-    view.querySelector('.receipt').classList.add('receipt-enter');
+    view.querySelector('.receipt')?.classList.add('receipt-enter');
     view.querySelector('.set-position')?.classList.add('counter-enter');
     showSaved('Подход '+logged(state.active,exercise)+' из '+exercise.count+' записан: '+format(set,exercise), true);
   }
 }
-view.addEventListener('click',event=>{
+view.addEventListener('click',async event=>{
   const adjust = event.target.closest('[data-adjust]');
   if (adjust) {
     const field = byId(adjust.dataset.field);
@@ -344,13 +380,18 @@ view.addEventListener('click',event=>{
   if(action==='skip' && confirm('Пропустить оставшиеся подходы этого упражнения?'))return commit(s=>{const a=s.active; a.skipped=[...skipped(a),a.day.exercises[a.index].id]; advance(a); });
   if(action==='finish' || (action==='early' && confirm('Завершить тренировку и сохранить записанные подходы?'))){
     const count=state.active.log.length;
-    if(commit(finish))showSaved(count?'Тренировка сохранена в журнале ('+count+' подх.)':'Тренировка завершена без подходов');
+    if(await commit(next=>next.active ? finish(next) : false))showSaved(count?'Тренировка сохранена в журнале ('+count+' подх.)':'Тренировка завершена без подходов');
     return;
   }
   if(action==='export'){
+    let current;
+    try {
+      const raw=localStorage.getItem(key);
+      current=raw===null ? state : JSON.parse(raw);
+    } catch { saveError('Не удалось прочитать журнал для резервной копии.'); return; }
     const link=document.createElement('a');
     link.download='TraningAssistant-journal.json';
-    link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:1,data:state})],{type:'application/json'}));
+    link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:1,data:current})],{type:'application/json'}));
     link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
   }
   if(action==='restore')byId('backup').click();
@@ -366,12 +407,12 @@ view.addEventListener('change',async event=>{
   try{
     const {schema,data}=JSON.parse(await event.target.files[0].text());
     if(schema!==1 || !validPlan(data?.plan) || !validLibrary(data) || !Array.isArray(data.history) || !data.history.every(s=>validSession(s)&&Number.isFinite(s.finished)) || (data.active!==null && !validSession(data.active)))throw Error();
-    if(confirm('Восстановить журнал, тренировку и сохранённые планы из копии?') && save({...data,plan:state.plan,customPlans:data.customPlans??state.customPlans??[],selectedId:data.selectedId??(data.customPlans?originalPlanId:state.selectedId)}))render();
+    if(confirm('Восстановить журнал, тренировку и сохранённые планы из копии?'))await writeState(()=>({...data,plan:state.plan,customPlans:data.customPlans??state.customPlans??[],selectedId:data.selectedId??(data.customPlans?originalPlanId:state.selectedId)}));
   }catch{byId('notice').textContent='Не удалось прочитать резервную копию приложения «TraningAssistant».';}
 });
 async function init(){
-  const raw=localStorage.getItem(key);
-  state=raw?JSON.parse(raw):{plan:null,active:null,history:[]};
+  stored=localStorage.getItem(key);
+  state=stored?JSON.parse(stored):{plan:null,active:null,history:[]};
   if(state.plan)render();
   try{
     const response=await fetch('./plan.json',{cache:'no-store'});
@@ -380,8 +421,13 @@ async function init(){
     if(!validPlan(p))throw Error();
     if(!state.plan || p.version>state.plan.version){
       const updated=Boolean(state.plan);
-      if(!save({...state,plan:p}))return;
-      if(updated)byId('notice').textContent='План обновлён для следующих тренировок.';
+      if(await commit(next=>{next.plan=p;}, false)){
+        if(updated)byId('notice').textContent='План обновлён для следующих тренировок.';
+      }else if(!state.plan){
+        stored=localStorage.getItem(key);
+        state=stored?JSON.parse(stored):state;
+        if(!state.plan)throw Error();
+      }
     }
   }catch{if(!state.plan)throw Error();}
   render();
